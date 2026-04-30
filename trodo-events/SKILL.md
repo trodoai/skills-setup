@@ -1,10 +1,10 @@
 ---
 name: trodo-events
-version: 1.0.0
+version: 1.1.0
 sdk_version_node: ">=2.1.0"
 sdk_version_python: ">=2.1.0"
 sdk_version_browser: ">=1.0.12"
-last_updated: 2026-04-23
+last_updated: 2026-04-30
 description: >-
   Install Trodo event tracking into a web, server, or full-stack codebase, and
   handle ongoing event-tracking tasks. Detects the user's frontend framework,
@@ -63,15 +63,47 @@ Inspect imports, file structure, and auth wiring before deciding anything. See [
 
 ## Clarify
 
-Before writing code, verify the path is unambiguous. Ask once, with a concrete question, when any of these are true:
+> **Ask before deciding.** Even when the codebase makes a choice look obvious, surface it as a confirmation with a recommendation. Imposing identifiers, groups, properties, or custom events is hard to undo later — one extra question now beats a data migration in three months.
+
+Use `AskUserQuestion` when available for these confirmations (multi-choice with the recommendation as the highlighted default). Fall back to plain-text questions otherwise. Batch the always-ask questions below into a single round before writing any code.
+
+### Always ask — even if signals look obvious
+
+These four decisions must be user-confirmed before generating instrumentation code. Detect candidates first, then surface them with a recommendation.
+
+**1. distinctId source.** Read the auth/session code, list every plausible identifier you see, and ask which to use. The chosen value flows into `Trodo.identify(...)` (browser), `trodo.forUser(id)` / `trodo.for_user(id)` (server), and any direct `track(distinct_id, ...)` calls. Template:
+
+> "Your app keys users by `user.id` (uuid) in `lib/auth.ts`, and `user.email` is also on the session. Which should I use as the Trodo `distinctId`? **Recommend: `user.id`** because that's what your DB rows are keyed by. Alternatives: `email`, or supply your own."
+
+**2. Group dimensions.** When team / org / workspace appear in routes, sessions, or schema, ask which is the primary Trodo group and what to do with the others:
+
+> "I found `teamId` and `organizationId` on the session. Which is the primary Trodo group? Should the other be added as a secondary `add_group` dimension, or skipped?"
+
+If you see no multi-tenant signals at all, still surface it once: "I see no team/org context in the codebase. Should I skip groups, or do you have a tenant dimension I missed?"
+
+**3. User properties for `people.set`.** Propose a starter set with rationale, ask the user to add or remove:
+
+> "On identify I'll set these on the people profile: `email`, `name`, `plan`, `created_at`, `last_login`. Any to remove? Anything from your User schema to add — e.g. `country`, `referrer`, `subscription_tier`, `wallet_address`?"
+
+**4. Custom events.** Infer the domain (commerce / SaaS / content / marketplace / wallet-based / etc.) from the codebase, propose 5–8 events with a one-line rationale per event, and ask the user to add/remove. Template:
+
+> "Based on this looking like a SaaS-with-payments app, I'd track:
+> - `sign_up` — acquisition funnel start
+> - `log_in` — engagement / DAU
+> - `subscription_started` / `subscription_canceled` — revenue
+> - `feature_X_used` — activation
+> - `invite_sent` — virality
+>
+> Anything to remove? Anything domain-specific to add (e.g. `wallet_connected`, `model_switched`, `gift_redeemed`)?"
+
+### Also ask when…
+
+These are situational triggers — fire on top of the always-ask checklist when the signal is present:
 
 - **Both a browser and a server are present** but it's unclear who should emit a given event (sign-up is server-authoritative; button clicks are client-authoritative — rule: **one event, one origin**, don't emit from both).
 - **Multiple auth providers** appear in the codebase (e.g. `next-auth` + `@clerk/`). Pick the primary flow.
-- **Multiple group dimensions** exist (team + organization + workspace). Ask which is the "primary" tenant the user wants as the Trodo group; you can add others as secondary `add_group` dimensions.
 - **Existing analytics tool detected** — ask whether to install Trodo alongside (default), replace (warn loudly, out of scope), or dual-send.
-- **Vague "just install" request** — confirm what identifier to use before wiring `identify`.
-
-If none apply (single browser SPA, one auth provider, no multi-tenant), skip and proceed.
+- **Vague "just install" request** — combine with the always-ask checklist; don't write a single line until those four are confirmed.
 
 ## Decision tree
 
@@ -105,7 +137,7 @@ Check in this order — sequence matters.
 
 → Identify fires once per session on successful auth, and once on session-restore (page refresh). `reset()` fires on logout. The exact hook differs per provider — see the per-provider table in [`references/identify-and-auth.md`](./references/identify-and-auth.md).
 
-→ **Detect the existing distinctId source first.** If the app already keys users by email, use email. If by internal uuid, use uuid. If by Clerk `user.id`, use that. Don't impose email by default — match what the app already has so analytics aligns with the user record.
+→ **Detect candidates, then ask the user to confirm** (per Clarify §1). Never pick silently — even when only one candidate appears, surface it for confirmation. Imposing an identifier is the single most expensive mistake to undo later (profile fragmentation, broken funnels, manual reconciliation). If the app keys users by email, propose email; if by uuid, propose uuid; if by Clerk `user.id`, propose that — but always with the user's explicit "yes".
 
 ### 6. Multi-tenant?
 
@@ -113,9 +145,9 @@ Check in this order — sequence matters.
 
 → Read: [`references/groups-and-multitenancy.md`](./references/groups-and-multitenancy.md).
 
-### 7. Custom events — propose, confirm, add.
+### 7. Custom events — already confirmed at Clarify §4.
 
-→ Based on the detected domain (commerce / SaaS / content / marketplace), propose 5–8 starter events using snake_case verb-noun names. Confirm with the user before writing. Revenue events should also call `people.trackCharge(amount)`.
+→ The starter event list is selected with the user during Clarify §4, not here. Apply the rules: snake_case verb-noun names, scan the codebase for existing variants before adding (don't drift `user_signed_up` vs `signed_up`), revenue events also call `people.trackCharge(amount)` at the success point.
 
 → Read: [`references/event-taxonomy.md`](./references/event-taxonomy.md).
 
@@ -217,7 +249,7 @@ Rules the docs mention that assistants routinely miss:
 - **`set_group` must follow an active identify / track.** Group membership is stored against the current profile — set the group right after `identify` (or as part of the same login flow), otherwise the membership is recorded but never associated with downstream events.
 - **`people.trackCharge` at the success point, not the intent point.** Call it in the payment-success handler (webhook, post-checkout redirect), not on the checkout-page view, or revenue inflates wildly.
 - **Idempotent init across hot reload.** Dev servers reload modules; every reload will try to `init` again. Guard with a module-scoped boolean (`globalThis.__trodoInitialized`) or `sys.modules` check.
-- **Never impose an identifier.** Read the app's existing auth/session code to see what it keys users by. If the user record is keyed by `user.id` (uuid), use that. If by `user.email`, use that. Imposing email on an app that internally uses uuid causes profile-merge headaches later.
+- **Never impose an identifier, group, user property, or event list.** Read the app's existing auth/session code to see what it keys users by, then **ask** which to use. Same for group dimensions, the `people.set` property bag, and the custom-event starter set — propose with a recommendation, let the user accept, modify, or override. Imposing email on an app that internally uses uuid causes profile-merge headaches later; imposing the wrong group dimension or a noisy property bag is harder to clean up than to get right the first time.
 
 ## Known pitfalls
 
